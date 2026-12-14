@@ -2,6 +2,7 @@
 
 A Windows auto clicker with configurable click intervals, repeat
 counts, a global keyboard hotkey and dark and light theme modes
+hotkey is saved so that you dont have to enter a hotkey each time you open the autoclicker.
 
 Current version: **1.1.0**
 
