@@ -8,18 +8,19 @@ Current version: **1.1.0**
 ## Features
 
 - Set the interval using hours, minutes, seconds, and milliseconds.
-- Repeat a chosen number of clicks or continue until stopped.
+- Repeat a chosen number of clicks or continue clicking until stopped.
 - Choose a keyboard key to toggle clicking globally.
-- Switch between Light and Dark themes;
+- Switch between Light and Dark themes as per your personal colour preference.
+- a message saying "clicking" appears at the bottom and at the title head for reference to know if the clicker is toggled on or off.
 - Select **Check for updates** to check the latest GitHub release and open its
   release page. Updates are not downloaded or installed automatically.
 - Use the **Stop** button or configured hotkey to stop an infinite run.
 
 ## Work Case
 
-- mostly used for Gaming related content
 - easy and user-friendly UI
 - Automate clicks as your wish and set hotkeys for easy access
+- single hotkey setting for easy use case
 
 ## Tests
 
