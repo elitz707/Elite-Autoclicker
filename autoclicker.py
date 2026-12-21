@@ -2,11 +2,14 @@ import http.client
 import json
 import math
 import os
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -15,13 +18,14 @@ from tkinter import messagebox
 import pyautogui
 from pynput import keyboard
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 LATEST_RELEASE_API_URL = (
-    "https://api.github.com/repos/elitz707/Elite-Autocliker/releases/latest"
+    "https://api.github.com/repos/elitz707/Elite-Autoclicker/releases/latest"
 )
 RELEASES_PAGE_URL = (
-    "https://github.com/elitz707/Elite-Autocliker/releases"
+    "https://github.com/elitz707/Elite-Autoclicker/releases"
 )
+IS_FROZEN = bool(getattr(sys, "frozen", False))
 
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0
@@ -232,6 +236,11 @@ class AutoClicker:
             entry.bind(
                 "<KeyPress>",
                 self.block_hotkey_entry_input,
+                add="+"
+            )
+            entry.bind(
+                "<FocusOut>",
+                lambda _event, field=unit: self.default_empty_interval(field),
                 add="+"
             )
             self.interval_entries[unit] = entry
@@ -656,7 +665,35 @@ class AutoClicker:
             raise ValueError("The latest release has no valid version tag.")
         version = AutoClicker.parse_version(tag)
         release_url = f"{RELEASES_PAGE_URL}/tag/{tag}"
-        return tag, version, release_url
+        assets = release_data.get("assets")
+        if not isinstance(assets, list):
+            raise ValueError("The latest release has no valid assets.")
+        asset = next(
+            (
+                item for item in assets
+                if isinstance(item, dict)
+                and isinstance(item.get("name"), str)
+                and item["name"].replace(" ", ".").lower()
+                == "elite.autoclicker.exe"
+            ),
+            None
+        )
+        if asset is None:
+            raise ValueError("The latest release has no Windows executable.")
+        download_url = asset.get("browser_download_url")
+        asset_size = asset.get("size")
+        parsed_url = urllib.parse.urlparse(download_url or "")
+        if (
+            parsed_url.scheme != "https"
+            or parsed_url.hostname != "github.com"
+            or not parsed_url.path.startswith(
+                "/elitz707/Elite-Autoclicker/releases/download/"
+            )
+        ):
+            raise ValueError("The latest release has an invalid download URL.")
+        if type(asset_size) is not int or asset_size <= 0:
+            raise ValueError("The latest release has an invalid executable size.")
+        return tag, version, release_url, download_url, asset_size
 
     def check_for_updates(self):
         if self.update_check_in_progress or self.closing:
@@ -708,7 +745,14 @@ class AutoClicker:
             f"Check your internet connection and try again.\n\n{error}"
         )
 
-    def handle_update_check_result(self, tag, version, release_url):
+    def handle_update_check_result(
+        self,
+        tag,
+        version,
+        release_url,
+        download_url,
+        asset_size
+    ):
         self.update_check_in_progress = False
         if self.closing:
             return
@@ -716,21 +760,33 @@ class AutoClicker:
         current_version = self.parse_version(APP_VERSION)
         if version > current_version:
             self.set_status(f"Update available: {tag}", "status_warning")
-            should_open_release = messagebox.askyesno(
-                "Update available",
-                f"Version {tag} is available. Open its GitHub release page?"
-            )
-            if should_open_release:
-                if webbrowser.open(release_url):
-                    self.set_status(
-                        f"Opened release page for {tag}",
-                        "status_success"
+            if IS_FROZEN and sys.platform == "win32":
+                should_install = messagebox.askyesno(
+                    "Update available",
+                    f"Version {tag} is available. Download and install it now?"
+                )
+                if should_install:
+                    self.begin_update_install(
+                        download_url,
+                        asset_size,
+                        release_url
                     )
-                else:
-                    messagebox.showerror(
-                        "Could not open release page",
-                        f"Open this release page manually:\n{release_url}"
-                    )
+            else:
+                should_open_release = messagebox.askyesno(
+                    "Update available",
+                    f"Version {tag} is available. Open its GitHub release page?"
+                )
+                if should_open_release:
+                    if webbrowser.open(release_url):
+                        self.set_status(
+                            f"Opened release page for {tag}",
+                            "status_success"
+                        )
+                    else:
+                        messagebox.showerror(
+                            "Could not open release page",
+                            f"Open this release page manually:\n{release_url}"
+                        )
         elif version == current_version:
             self.set_status(f"Up to date ({APP_VERSION})", "status_success")
             messagebox.showinfo(
@@ -747,13 +803,195 @@ class AutoClicker:
                 "This installed version is newer than the latest GitHub release."
             )
 
+    def begin_update_install(self, download_url, asset_size, release_url):
+        self.update_check_in_progress = True
+        self.check_updates_button.config(state=tk.DISABLED)
+        self.set_status("Downloading update...", "status_ready")
+        threading.Thread(
+            target=self.run_update_install,
+            args=(download_url, asset_size, release_url),
+            daemon=True
+        ).start()
+
+    def run_update_install(self, download_url, asset_size, release_url):
+        try:
+            update_path = self.download_update(download_url, asset_size)
+        except (
+            OSError,
+            http.client.HTTPException,
+            urllib.error.URLError,
+            ValueError
+        ) as error:
+            self.queue_update_check_callback(
+                self.handle_update_install_error,
+                error,
+                release_url
+            )
+            return
+        if self.closing:
+            os.remove(update_path)
+            return
+        self.queue_update_check_callback(
+            self.launch_update_installer,
+            update_path,
+            release_url
+        )
+
+    @staticmethod
+    def download_update(download_url, asset_size):
+        request = urllib.request.Request(
+            download_url,
+            headers={"User-Agent": "Elite-Autoclicker"}
+        )
+        file_descriptor, update_path = tempfile.mkstemp(
+            prefix="elite-autoclicker-update-",
+            suffix=".exe"
+        )
+        downloaded_size = 0
+        try:
+            with os.fdopen(file_descriptor, "wb") as update_file:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        update_file.write(chunk)
+                        downloaded_size += len(chunk)
+            if downloaded_size != asset_size:
+                raise ValueError(
+                    "The downloaded update size does not match the release."
+                )
+            return update_path
+        except (
+            OSError,
+            http.client.HTTPException,
+            urllib.error.URLError,
+            ValueError
+        ):
+            try:
+                os.remove(update_path)
+            except FileNotFoundError:
+                pass
+            raise
+
+    def launch_update_installer(self, update_path, release_url):
+        if self.closing:
+            return
+        executable_path = Path(sys.executable)
+        script_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                suffix=".ps1",
+                prefix="elite-autoclicker-update-",
+                delete=False
+            ) as script_file:
+                script_path = script_file.name
+                script_file.write(
+                    self.update_installer_script(
+                        update_path,
+                        executable_path,
+                        script_path,
+                        os.getpid(),
+                        release_url
+                    )
+                )
+            creation_flags = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+            )
+            subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    script_path
+                ],
+                creationflags=creation_flags
+            )
+        except OSError as error:
+            if script_path and os.path.exists(script_path):
+                os.remove(script_path)
+            if os.path.exists(update_path):
+                os.remove(update_path)
+            self.handle_update_install_error(error, release_url)
+            return
+
+        self.set_status("Installing update...", "status_warning")
+        self.close_app()
+
+    @staticmethod
+    def update_installer_script(
+        update_path,
+        executable_path,
+        script_path,
+        pid,
+        release_url
+    ):
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        return f"""$ErrorActionPreference = 'Stop'
+$processIdToWait = {int(pid)}
+$downloadPath = {quote(update_path)}
+$targetPath = {quote(executable_path)}
+$scriptPath = {quote(script_path)}
+$releaseUrl = {quote(release_url)}
+try {{
+    while (Get-Process -Id $processIdToWait -ErrorAction SilentlyContinue) {{
+        Start-Sleep -Milliseconds 500
+    }}
+    Move-Item -LiteralPath $downloadPath -Destination $targetPath -Force
+    Start-Process -FilePath $targetPath
+}} catch {{
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show(
+        "The update could not be installed. Open this release page to download it:`n" +
+        $releaseUrl,
+        "Update failed"
+    ) | Out-Null
+    Start-Process -FilePath $releaseUrl
+    Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
+}} finally {{
+    Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+}}
+"""
+
+    def handle_update_install_error(self, error, release_url):
+        self.update_check_in_progress = False
+        if self.closing:
+            return
+        self.check_updates_button.config(state=tk.NORMAL)
+        self.set_status("Could not install update", "status_error")
+        should_open_release = messagebox.askyesno(
+            "Could not install update",
+            f"The update could not be installed:\n{error}\n\n"
+            "Open the release page to download it manually?"
+        )
+        if should_open_release:
+            if webbrowser.open(release_url):
+                self.set_status(
+                    "Opened release page",
+                    "status_success"
+                )
+            else:
+                messagebox.showerror(
+                    "Could not open release page",
+                    f"Open this release page manually:\n{release_url}"
+                )
+
     def start(self):
         try:
-            hours = int(self.interval_fields["Hours"].get())
-            minutes = int(self.interval_fields["Minutes"].get())
-            seconds_part = int(self.interval_fields["Seconds"].get())
+            hours = int(self.interval_fields["Hours"].get() or "0")
+            minutes = int(self.interval_fields["Minutes"].get() or "0")
+            seconds_part = int(
+                self.interval_fields["Seconds"].get() or "0"
+            )
             milliseconds = int(
-                self.interval_fields["Milliseconds"].get()
+                self.interval_fields["Milliseconds"].get() or "0"
             )
             if min(hours, minutes, seconds_part, milliseconds) < 0:
                 raise ValueError
@@ -850,6 +1088,10 @@ class AutoClicker:
         )
         if event.widget not in parameter_entries:
             self.root.focus_set()
+
+    def default_empty_interval(self, unit):
+        if not self.interval_fields[unit].get():
+            self.interval_fields[unit].set("0")
 
     @staticmethod
     def is_digit_hotkey(key):
