@@ -4,6 +4,8 @@ A Windows auto clicker with configurable click intervals, repeat
 counts, a global keyboard hotkey and dark and light theme modes
 hotkey is saved so that you dont have to enter a hotkey each time you open the autoclicker.
 
+download from here - https://github.com/elitz707/Elite-Autoclicker/releases/download/v1.1.0/Elite.Autoclicker.exe
+
 # Download Note:-
 Windows SmartScreen Detection: Because ELITE Autoclicker is an independent open-source build without a paid code-signing certificate, Windows may show "Windows protected your PC" on first launch. Click More info > Run anyway to start the app.
 
